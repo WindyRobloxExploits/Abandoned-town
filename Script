@@ -1,1064 +1,1073 @@
 --[[
 ╔══════════════════════════════════════════════════════════╗
-║          ABANDONED BROKEN TOWN  –  v2 (Delta)            ║
-║  Paste into Delta executor and execute as a LocalScript  ║
+║       ABANDONED BROKEN TOWN  v4  –  Delta Executor       ║
 ╚══════════════════════════════════════════════════════════╝
-
-FEATURES:
-  ✔ Procedural abandoned town at BASE_Y ground level
-  ✔ Lobby + PLAY button that teleports you in
-  ✔ Fixed Flashlight + Lantern (lights work)
-  ✔ Fixed Crowbar (hits nearby monsters)
-  ✔ Broken Radio (attracts monsters)
-  ✔ 5 monsters with unique AI
-  ✔ Full mobile support (on-screen tool buttons)
-  ✔ Flickering lamp posts, fog, dark atmosphere
+  Paste into Delta and hit Execute.
+  
+  Features:
+    • Lobby screen with PLAY button + cinematic camera
+    • Procedural broken town built at your exact floor level
+    • 4 equippable tools: Flashlight, Lantern, Radio, Crowbar
+    • 5 monsters with unique models + different speeds
+    • Jumpscare on attack
+    • Mobile on-screen buttons
+    • On death: jumpscare → lobby → play again
 --]]
 
--- ═══════════════════════════════════════════════════════
--- SERVICES & GLOBALS
--- ═══════════════════════════════════════════════════════
-local Players           = game:GetService("Players")
-local RunService        = game:GetService("RunService")
-local Lighting          = game:GetService("Lighting")
-local TweenService      = game:GetService("TweenService")
-local UserInputService  = game:GetService("UserInputService")
-local CollectionService = game:GetService("CollectionService")
+-- ════════════════════════════════════════════════
+-- SERVICES
+-- ════════════════════════════════════════════════
+local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
+local TweenService     = game:GetService("TweenService")
+local Lighting         = game:GetService("Lighting")
+local UserInputService = game:GetService("UserInputService")
+local Debris           = game:GetService("Debris")
 
-local LP      = Players.LocalPlayer
-local PGui    = LP:WaitForChild("PlayerGui")
-local Camera  = workspace.CurrentCamera
+local LP     = Players.LocalPlayer
+local PGui   = LP:WaitForChild("PlayerGui")
+local Cam    = workspace.CurrentCamera
 
--- ── Detect BASE_Y from wherever the player is standing right now ──
-local _char = LP.Character or LP.CharacterAdded:Wait()
-local _hrp  = _char:WaitForChild("HumanoidRootPart")
-
--- Wait one frame so physics settles, then read the floor Y
+-- ════════════════════════════════════════════════
+-- READ FLOOR LEVEL FROM WHERE PLAYER IS STANDING
+-- ════════════════════════════════════════════════
+local _c = LP.Character or LP.CharacterAdded:Wait()
+local _h = _c:WaitForChild("HumanoidRootPart")
 RunService.Heartbeat:Wait()
+local BY = math.round(_h.Position.Y - 3)   -- BASE_Y = actual floor
 
--- The HRP sits at roughly half character height (~3 studs) above the floor
--- We subtract that offset so BASE_Y is the actual floor surface level
-local BASE_Y      = math.floor(_hrp.Position.Y - 3 + 0.5)
+local TR = 180          -- town radius
+local LP_Z = BY         -- lobby Z offset
+local LOBBY = Vector3.new(0, BY + 3, 330)
 
-local TOWN_RADIUS = 190
-local TOWN_CENTER = Vector3.new(0, BASE_Y, 0)
-local LOBBY_POS   = Vector3.new(0, BASE_Y, 340) -- Lobby behind the town
+math.randomseed(os.clock() * 1e6)
+local function rnd(a,b) return a + math.random()*(b-a) end
 
-math.randomseed(tick())
+-- ════════════════════════════════════════════════
+-- CLEANUP PREVIOUS RUN
+-- ════════════════════════════════════════════════
+if workspace:FindFirstChild("_Town") then workspace:FindFirstChild("_Town"):Destroy() end
+if PGui:FindFirstChild("_TownGui") then PGui:FindFirstChild("_TownGui"):Destroy() end
+-- Remove old monsters
+for _, v in pairs(workspace:GetChildren()) do
+    if v:IsA("Model") and v.Name:sub(1,8) == "Monster_" then v:Destroy() end
+end
 
--- ═══════════════════════════════════════════════════════
+local W = Instance.new("Folder", workspace)
+W.Name = "_Town"
+
+-- ════════════════════════════════════════════════
 -- HELPERS
--- ═══════════════════════════════════════════════════════
-local function rnd(a, b) return a + math.random() * (b - a) end
-
-local function makePart(parent, name, size, cf, color, mat, transparency, anchored)
-	local p = Instance.new("Part")
-	p.Name         = name or "Part"
-	p.Size         = size
-	p.CFrame       = cf
-	p.Color        = color or Color3.fromRGB(100,100,100)
-	p.Material     = mat or Enum.Material.SmoothPlastic
-	p.Transparency = transparency or 0
-	p.Anchored     = anchored ~= false
-	p.CanCollide   = true
-	p.CastShadow   = true
-	p.Parent       = parent
-	return p
+-- ════════════════════════════════════════════════
+local function P(par, name, sz, cf, col, mat, trans, nocol)
+    local p = Instance.new("Part", par)
+    p.Name = name or "P"
+    p.Size = sz
+    p.CFrame = cf
+    p.Color = col or Color3.new(.5,.5,.5)
+    p.Material = mat or Enum.Material.SmoothPlastic
+    p.Transparency = trans or 0
+    p.Anchored = true
+    p.CanCollide = not nocol
+    p.CastShadow = true
+    return p
 end
 
-local function getChar()
-	return LP.Character
+local function Weld(a, b)
+    local w = Instance.new("WeldConstraint", a)
+    w.Part0 = a; w.Part1 = b
 end
 
-local function getHRP()
-	local c = getChar()
-	return c and c:FindFirstChild("HumanoidRootPart")
-end
 
--- ═══════════════════════════════════════════════════════
--- WORLD FOLDER
--- ═══════════════════════════════════════════════════════
--- Clean up any previous run
-if workspace:FindFirstChild("_AbandonedTown") then
-	workspace:FindFirstChild("_AbandonedTown"):Destroy()
-end
-local World = Instance.new("Folder", workspace)
-World.Name  = "_AbandonedTown"
 
--- ═══════════════════════════════════════════════════════
+-- ════════════════════════════════════════════════
 -- ATMOSPHERE
--- ═══════════════════════════════════════════════════════
-local function setupAtmosphere()
-	Lighting.Ambient        = Color3.fromRGB(12, 12, 18)
-	Lighting.OutdoorAmbient = Color3.fromRGB(8, 8, 14)
-	Lighting.Brightness     = 0.25
-	Lighting.ClockTime      = 0
-	Lighting.FogEnd         = 170
-	Lighting.FogStart       = 30
-	Lighting.FogColor       = Color3.fromRGB(6, 6, 10)
-
-	-- Remove old atmosphere if any
-	for _, v in pairs(Lighting:GetChildren()) do
-		if v:IsA("Atmosphere") then v:Destroy() end
-	end
-
-	local atm = Instance.new("Atmosphere", Lighting)
-	atm.Density  = 0.7
-	atm.Offset   = 0.05
-	atm.Color    = Color3.fromRGB(14, 14, 22)
-	atm.Decay    = Color3.fromRGB(4, 4, 8)
-	atm.Glare    = 0
-	atm.Haze     = 3
-
-	-- Ambient sound source
-	local ambPart = makePart(World, "AmbientSource",
-		Vector3.new(1,1,1),
-		CFrame.new(0, BASE_Y+1, 0),
-		Color3.new(1,1,1), nil, 1)
-	local snd = Instance.new("Sound", ambPart)
-	snd.SoundId = "rbxassetid://4797951780"
-	snd.Volume  = 0.35
-	snd.Looped  = true
-	snd.RollOffMaxDistance = 9999
-	snd:Play()
+-- ════════════════════════════════════════════════
+local function SetAtmosphere()
+    Lighting.Brightness = 0.2
+    Lighting.ClockTime = 0
+    Lighting.Ambient = Color3.fromRGB(10,10,16)
+    Lighting.OutdoorAmbient = Color3.fromRGB(6,6,12)
+    Lighting.FogColor = Color3.fromRGB(5,5,9)
+    Lighting.FogStart = 25
+    Lighting.FogEnd = 160
+    for _, v in pairs(Lighting:GetChildren()) do
+        if v:IsA("Atmosphere") then v:Destroy() end
+    end
+    local a = Instance.new("Atmosphere", Lighting)
+    a.Density = 0.7; a.Haze = 2.5; a.Glare = 0
+    a.Color = Color3.fromRGB(12,12,20)
+    a.Decay = Color3.fromRGB(4,4,8)
 end
 
--- ═══════════════════════════════════════════════════════
--- TOWN GENERATION
--- ═══════════════════════════════════════════════════════
-local C = {
-	brick    = Color3.fromRGB(105, 58, 48),
-	grey     = Color3.fromRGB(70, 70, 78),
-	darkgrey = Color3.fromRGB(42, 42, 48),
-	rust     = Color3.fromRGB(88, 48, 32),
-	concrete = Color3.fromRGB(88, 88, 93),
-	road     = Color3.fromRGB(38, 38, 40),
-	glass    = Color3.fromRGB(120, 155, 175),
-	metal    = Color3.fromRGB(55, 55, 60),
+-- ════════════════════════════════════════════════
+-- TOWN BUILD
+-- ════════════════════════════════════════════════
+local LampLights = {}
+
+local function BuildTown()
+    local CON  = Color3.fromRGB(85,85,90)
+    local BRK  = Color3.fromRGB(100,55,45)
+    local DRK  = Color3.fromRGB(40,40,46)
+    local RD   = Color3.fromRGB(38,38,40)
+    local MTL  = Color3.fromRGB(55,55,60)
+    local RUST = Color3.fromRGB(85,45,30)
+
+    -- Ground
+    P(W,"Ground",Vector3.new(TR*2+80,5,TR*2+80),CFrame.new(0,BY-2.5,0),CON,Enum.Material.Concrete)
+
+    -- Roads
+    local ry = BY+0.15
+    P(W,"RdNS",Vector3.new(16,.3,TR*2),CFrame.new(0,ry,0),RD)
+    P(W,"RdEW",Vector3.new(TR*2,.3,16),CFrame.new(0,ry,0),RD)
+    for _,x in ipairs({-60,60,-120,120}) do P(W,"Rd",Vector3.new(9,.3,TR*2),CFrame.new(x,ry,0),RD) end
+    for _,z in ipairs({-60,60,-120,120}) do P(W,"Rd",Vector3.new(TR*2,.3,9),CFrame.new(0,ry,z),RD) end
+
+    -- Buildings
+    local bCols = {BRK,CON,DRK,RUST,Color3.fromRGB(70,70,78)}
+    local bPos = {
+        {-38,-38},{38,-38},{-38,38},{38,38},
+        {-100,-38},{100,-38},{-100,38},{100,38},
+        {-38,-100},{38,-100},{-38,100},{38,100},
+        {-100,-100},{100,-100},{-100,100},{100,100},
+        {0,-135},{0,135},{-135,0},{135,0},
+        {-75,-75},{75,-75},{-75,75},{75,75},
+    }
+    for _,bp in ipairs(bPos) do
+        local cx,cz = bp[1],bp[2]
+        local bw,bd,bh = rnd(12,26),rnd(12,26),rnd(9,30)
+        local col = bCols[math.random(#bCols)]
+        local bY2 = BY+bh/2
+        -- Walls
+        P(W,"W",Vector3.new(bw,bh,2),CFrame.new(cx,bY2,cz-bd/2),col,Enum.Material.Brick)
+        P(W,"W",Vector3.new(bw,bh,2),CFrame.new(cx,bY2,cz+bd/2),col,Enum.Material.Brick)
+        P(W,"W",Vector3.new(2,bh,bd),CFrame.new(cx-bw/2,bY2,cz),col,Enum.Material.Brick)
+        P(W,"W",Vector3.new(2,bh,bd),CFrame.new(cx+bw/2,bY2,cz),col,Enum.Material.Brick)
+        -- Roof (50% chance collapsed)
+        if math.random()>0.5 then
+            P(W,"Rf",Vector3.new(bw+2,1,bd+2),CFrame.new(cx,BY+bh+.5,cz),DRK)
+        else
+            for _=1,math.random(2,4) do
+                local t=CFrame.Angles(rnd(-.4,.4),rnd(0,6.28),rnd(-.4,.4))
+                P(W,"Rf",Vector3.new(rnd(3,bw*.5),.7,rnd(3,bd*.5)),CFrame.new(cx+rnd(-bw*.3,bw*.3),BY+bh-rnd(0,bh*.3),cz+rnd(-bd*.3,bd*.3))*t,DRK)
+            end
+        end
+        -- Windows
+        for _=1,math.random(2,5) do
+            local wx = cx+rnd(-bw*.4,bw*.4)
+            local wz = cz+(math.random()<.5 and -bd/2-.1 or bd/2+.1)
+            local wy = BY+rnd(2.5,bh-1.5)
+            local win = P(W,"Win",Vector3.new(2.5,2,.25),CFrame.new(wx,wy,wz),Color3.fromRGB(110,140,165),Enum.Material.Glass,.55)
+            win.CanCollide=false
+        end
+        -- Rubble
+        for _=1,math.random(2,6) do
+            local rs=rnd(.3,2)
+            P(W,"Rb",Vector3.new(rs,rs,rs),CFrame.new(cx+rnd(-bw*.7,bw*.7),BY+rs/2,cz+rnd(-bd*.7,bd*.7))*CFrame.Angles(rnd(0,3.14),rnd(0,3.14),rnd(0,3.14)),col,Enum.Material.Brick)
+        end
+    end
+
+    -- Cars
+    for _=1,20 do
+        local x,z=rnd(-TR,TR),rnd(-TR,TR)
+        local cl=rnd(7,10)
+        local cc=Color3.fromRGB(math.random(20,90),math.random(20,90),math.random(20,90))
+        local yr=CFrame.Angles(0,rnd(0,6.28),0)
+        P(W,"Car",Vector3.new(4.5,3,cl),CFrame.new(x,BY+1.5,z)*yr,cc,Enum.Material.Metal)
+        P(W,"CarTop",Vector3.new(4,1.5,cl*.6),CFrame.new(x,BY+3.75,z)*yr,cc,Enum.Material.Metal)
+    end
+
+    -- Lamp posts
+    for _=1,20 do
+        local x,z=rnd(-TR*.9,TR*.9),rnd(-TR*.9,TR*.9)
+        local post=P(W,"Post",Vector3.new(.5,13,.5),CFrame.new(x,BY+6.5,z)*CFrame.Angles(rnd(-.2,.2),0,rnd(-.2,.2)),MTL,Enum.Material.Metal)
+        if math.random()>.4 then
+            local l=Instance.new("PointLight",post)
+            l.Range=18; l.Brightness=rnd(.3,.8)
+            l.Color=Color3.fromRGB(195,155,75)
+            table.insert(LampLights,l)
+        end
+    end
+
+    -- Debris
+    for _=1,50 do
+        local h=rnd(.3,2)
+        P(W,"Db",Vector3.new(rnd(1,4),h,rnd(1,4)),
+            CFrame.new(rnd(-TR,TR),BY+h/2,rnd(-TR,TR))*CFrame.Angles(rnd(0,.4),rnd(0,3.14),rnd(0,.4)),
+            bCols[math.random(#bCols)],Enum.Material.Brick)
+    end
+
+    -- Perimeter
+    local fh=14
+    P(W,"Perim",Vector3.new(TR*2+10,fh,3),CFrame.new(0,BY+fh/2,-TR),DRK,Enum.Material.Concrete)
+    P(W,"Perim",Vector3.new(TR*2+10,fh,3),CFrame.new(0,BY+fh/2, TR),DRK,Enum.Material.Concrete)
+    P(W,"Perim",Vector3.new(3,fh,TR*2+10),CFrame.new(-TR,BY+fh/2,0),DRK,Enum.Material.Concrete)
+    P(W,"Perim",Vector3.new(3,fh,TR*2+10),CFrame.new( TR,BY+fh/2,0),DRK,Enum.Material.Concrete)
+
+    -- Lobby pad
+    P(W,"Lobby",Vector3.new(60,3,60),CFrame.new(LOBBY.X,BY-1.5,LOBBY.Z),Color3.fromRGB(28,28,33))
+    local el=Instance.new("Part",W); el.Anchored=true; el.CanCollide=false
+    el.Size=Vector3.new(1,1,1); el.Transparency=1
+    el.CFrame=CFrame.new(LOBBY.X,BY+6,LOBBY.Z)
+    local pl=Instance.new("PointLight",el); pl.Range=40; pl.Brightness=1.5; pl.Color=Color3.fromRGB(180,30,30)
+
+    -- Ambient sound
+    local as=Instance.new("Part",W); as.Anchored=true; as.CanCollide=false
+    as.Size=Vector3.new(1,1,1); as.Transparency=1; as.CFrame=CFrame.new(0,BY+1,0)
+    local snd=Instance.new("Sound",as); snd.SoundId="rbxassetid://4797951780"
+    snd.Volume=0.3; snd.Looped=true; snd.RollOffMaxDistance=9999; snd:Play()
+end
+
+-- ════════════════════════════════════════════════
+-- TOOLS
+-- ════════════════════════════════════════════════
+local TS = {flashOn=false, lanternOn=false, radioOn=false}
+local MonsterList = {}
+local ToolFns = {}
+
+local function MakeTool(name, handleSize, handleColor)
+    local t = Instance.new("Tool")
+    t.Name = name; t.RequiresHandle = true
+    local h = Instance.new("Part", t)
+    h.Name = "Handle"; h.Size = handleSize; h.Color = handleColor
+    h.Material = Enum.Material.Metal
+    return t, h
+end
+
+local function CreateFlashlight()
+    local t, h = MakeTool("Flashlight", Vector3.new(.4,.4,1.6), Color3.fromRGB(20,20,20))
+    local spot = Instance.new("SpotLight",h)
+    spot.Face=Enum.NormalId.Front; spot.Angle=35; spot.Range=65
+    spot.Brightness=5; spot.Color=Color3.fromRGB(230,230,205); spot.Enabled=false
+    local glow = Instance.new("PointLight",h)
+    glow.Range=8; glow.Brightness=1.5; glow.Color=Color3.fromRGB(230,230,205); glow.Enabled=false
+    local click = Instance.new("Sound",h); click.SoundId="rbxassetid://131961136"; click.Volume=.5
+    local function tog()
+        TS.flashOn = not TS.flashOn
+        spot.Enabled=TS.flashOn; glow.Enabled=TS.flashOn; click:Play()
+    end
+    t.Activated:Connect(tog)
+    t.Unequipped:Connect(function() spot.Enabled=false; glow.Enabled=false end)
+    t.Equipped:Connect(function() spot.Enabled=TS.flashOn; glow.Enabled=TS.flashOn end)
+    return t, tog
+end
+
+local function CreateLantern()
+    local t, h = MakeTool("Lantern", Vector3.new(.7,1.1,.7), Color3.fromRGB(170,130,45))
+    local glow = Instance.new("PointLight",h)
+    glow.Range=32; glow.Brightness=3; glow.Color=Color3.fromRGB(255,175,65); glow.Enabled=false
+    local click = Instance.new("Sound",h); click.SoundId="rbxassetid://131961136"; click.Volume=.4
+    local function tog()
+        TS.lanternOn = not TS.lanternOn
+        glow.Enabled=TS.lanternOn; click:Play()
+    end
+    t.Activated:Connect(tog)
+    t.Unequipped:Connect(function() glow.Enabled=false end)
+    t.Equipped:Connect(function() glow.Enabled=TS.lanternOn end)
+    return t, tog
+end
+
+local function CreateRadio()
+    local t, h = MakeTool("Broken Radio", Vector3.new(.9,.55,1.3), Color3.fromRGB(40,40,35))
+    h.Material = Enum.Material.Plastic
+    local static = Instance.new("Sound",h)
+    static.SoundId="rbxassetid://9120840971"; static.Volume=.7
+    static.Looped=true; static.RollOffMaxDistance=200
+    local function tog()
+        TS.radioOn = not TS.radioOn
+        if TS.radioOn then static:Play() else static:Stop() end
+    end
+    t.Activated:Connect(tog)
+    t.Unequipped:Connect(function() static:Stop() end)
+    t.Equipped:Connect(function() if TS.radioOn then static:Play() end end)
+    return t, tog
+end
+
+-- Health bar tracker: one BillboardGui per monster, shown only after first hit
+local MonsterHealthBars = {}
+
+local function ShowHealthBar(md)
+    local mr = md.root
+    if not mr or not mr.Parent then return end
+
+    -- Reuse existing bar if already created
+    if MonsterHealthBars[md.name] then
+        local existing = MonsterHealthBars[md.name]
+        if existing and existing.Parent then return end
+    end
+
+    local bb = Instance.new("BillboardGui")
+    bb.Name        = "HealthBar"
+    bb.Size        = UDim2.new(0, 120, 0, 18)
+    bb.StudsOffset = Vector3.new(0, 6, 0)
+    bb.AlwaysOnTop = true
+    bb.Adornee     = mr
+    bb.Parent      = workspace
+
+    -- Background (dark red)
+    local bg = Instance.new("Frame", bb)
+    bg.Size              = UDim2.new(1, 0, 1, 0)
+    bg.BackgroundColor3  = Color3.fromRGB(80, 0, 0)
+    bg.BorderSizePixel   = 0
+    Instance.new("UICorner", bg).CornerRadius = UDim.new(0, 4)
+
+    -- Foreground (bright green → yellow → red as health drops)
+    local bar = Instance.new("Frame", bg)
+    bar.Name             = "Bar"
+    bar.Size             = UDim2.new(1, 0, 1, 0)
+    bar.BackgroundColor3 = Color3.fromRGB(0, 200, 50)
+    bar.BorderSizePixel  = 0
+    Instance.new("UICorner", bar).CornerRadius = UDim.new(0, 4)
+
+    -- HP text
+    local lbl = Instance.new("TextLabel", bb)
+    lbl.Size                   = UDim2.new(1, 0, 1, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.TextColor3             = Color3.new(1, 1, 1)
+    lbl.TextStrokeColor3       = Color3.new(0, 0, 0)
+    lbl.TextStrokeTransparency = 0
+    lbl.Font                   = Enum.Font.GothamBold
+    lbl.TextScaled             = true
+    lbl.ZIndex                 = 2
+
+    MonsterHealthBars[md.name] = bb
+
+    -- Update loop: sync bar to humanoid health every frame
+    local mh = md.model:FindFirstChild("Humanoid")
+    local conn
+    conn = RunService.Heartbeat:Connect(function()
+        if not mr.Parent or not mh or not bb.Parent then
+            conn:Disconnect()
+            return
+        end
+        local pct = math.clamp(mh.Health / mh.MaxHealth, 0, 1)
+        bar.Size = UDim2.new(pct, 0, 1, 0)
+        lbl.Text = math.ceil(mh.Health) .. " / " .. mh.MaxHealth
+        -- Colour: green → yellow → red
+        if pct > 0.5 then
+            bar.BackgroundColor3 = Color3.fromRGB(
+                math.floor(255 * (1 - pct) * 2), 200, 50)
+        else
+            bar.BackgroundColor3 = Color3.fromRGB(
+                220, math.floor(200 * pct * 2), 0)
+        end
+        -- Hide bar when monster is dead / respawned at full health and no longer being hit
+        if mh.Health <= 0 then
+            conn:Disconnect()
+            task.delay(1.5, function() if bb.Parent then bb:Destroy() end end)
+            MonsterHealthBars[md.name] = nil
+        end
+    end)
+end
+
+local function CreateCrowbar()
+    local t, h = MakeTool("Crowbar", Vector3.new(.28,.28,3.6), Color3.fromRGB(55,55,60))
+    local swing = Instance.new("Sound",h); swing.SoundId="rbxassetid://181374970"; swing.Volume=1
+    local hit   = Instance.new("Sound",h); hit.SoundId="rbxassetid://180083907"; hit.Volume=.9
+    local cd = false
+    local function doSwing()
+        if cd then return end; cd=true; swing:Play()
+        local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            for _, md in pairs(MonsterList) do
+                local mr = md.root
+                if mr and mr.Parent and (mr.Position-hrp.Position).Magnitude <= 9 then
+                    local mh = md.model:FindFirstChild("Humanoid")
+                    if mh and mh.Health > 0 then
+                        mh.Health = mh.Health - 35
+                        hit:Play()
+                        mr.CFrame = mr.CFrame + (mr.Position-hrp.Position).Unit*5
+                        ShowHealthBar(md)
+                    end
+                end
+            end
+        end
+        task.delay(.8, function() cd=false end)
+    end
+    t.Activated:Connect(doSwing)
+    return t, doSwing
+end
+
+local function GiveTools()
+    local bp = LP:WaitForChild("Backpack")
+    for _,v in pairs(bp:GetChildren()) do if v:IsA("Tool") then v:Destroy() end end
+    local char = LP.Character
+    if char then for _,v in pairs(char:GetChildren()) do if v:IsA("Tool") then v:Destroy() end end end
+
+    local fl,flt = CreateFlashlight()
+    local ln,lnt = CreateLantern()
+    local rd,rdt = CreateRadio()
+    local cb,cbt = CreateCrowbar()
+    fl.Parent=bp; ln.Parent=bp; rd.Parent=bp; cb.Parent=bp
+
+    ToolFns = {
+        {n="🔦 Light",   fn=flt, c=Color3.fromRGB(55,55,25)},
+        {n="🕯 Lantern", fn=lnt, c=Color3.fromRGB(75,50,8)},
+        {n="📻 Radio",   fn=rdt, c=Color3.fromRGB(40,18,18)},
+        {n="🔧 Swing",   fn=cbt, c=Color3.fromRGB(28,38,52)},
+    }
+end
+
+-- ════════════════════════════════════════════════
+-- MONSTER MODELS
+-- Each monster looks completely different + fits its name
+-- ════════════════════════════════════════════════
+
+-- ════════════════════════════════════════════════
+-- MONSTER MODELS
+-- ════════════════════════════════════════════════
+
+-- Helper: make a body part welded to root with an offset
+local function BP(model, sz, offset, col, mat, trans)
+    local root = model:FindFirstChild("HumanoidRootPart")
+    local p = Instance.new("Part", model)
+    p.Size = sz
+    p.Color = col or Color3.fromRGB(30,25,25)
+    p.Material = mat or Enum.Material.SmoothPlastic
+    p.Transparency = trans or 0
+    p.Anchored = false
+    p.CanCollide = false
+    p.CastShadow = true
+    p.CFrame = root.CFrame * CFrame.new(offset.X, offset.Y, offset.Z)
+    local w = Instance.new("WeldConstraint", p)
+    w.Part0 = p; w.Part1 = root
+    return p
+end
+
+local function MakeEye(model, ox, oy, oz, col)
+    local root = model:FindFirstChild("HumanoidRootPart")
+    local e = Instance.new("Part", model)
+    e.Size = Vector3.new(0.45, 0.45, 0.25)
+    e.Color = col; e.Material = Enum.Material.Neon
+    e.Transparency = 0; e.Anchored = false; e.CanCollide = false
+    e.CFrame = root.CFrame * CFrame.new(ox, oy, oz)
+    local w = Instance.new("WeldConstraint", e)
+    w.Part0 = e; w.Part1 = root
+    local l = Instance.new("PointLight", e)
+    l.Color = col; l.Range = 10; l.Brightness = 3.5
+end
+
+local function MakeRoot(pos, sx, sy, sz)
+    local p = Instance.new("Part")
+    p.Name = "HumanoidRootPart"
+    p.Size = Vector3.new(sx, sy, sz)
+    p.Transparency = 1; p.CFrame = CFrame.new(pos)
+    p.Anchored = false; p.CanCollide = true
+    p.CustomPhysicalProperties = PhysicalProperties.new(5, .3, 0, 0, 0)
+    return p
+end
+
+-- STALKER: Very tall humanoid, long neck, dangling arms, glowing red eyes
+local function BuildStalker(pos)
+    local m = Instance.new("Model", workspace); m.Name = "Monster_Stalker"
+    local sk = Color3.fromRGB(20, 14, 14)
+    local root = MakeRoot(pos, 2, 8, 1.5)
+    root.Parent = m; m.PrimaryPart = root
+    -- Big torso
+    BP(m, Vector3.new(2, 3.5, 1.5), Vector3.new(0, 0.5, 0), sk)
+    -- Long neck
+    BP(m, Vector3.new(0.7, 2, 0.7), Vector3.new(0, 2.8, 0), sk)
+    -- Head (elongated)
+    BP(m, Vector3.new(1.6, 1.4, 1.3), Vector3.new(0, 4.5, 0.3), sk)
+    -- Open jaw
+    BP(m, Vector3.new(1.2, 0.5, 1), Vector3.new(0, 3.7, 0.5), Color3.fromRGB(45, 8, 8))
+    -- Very long arms hanging low
+    for _, s in ipairs({-1.5, 1.5}) do
+        BP(m, Vector3.new(0.7, 3, 0.7), Vector3.new(s, 1, 0), sk)   -- upper arm
+        BP(m, Vector3.new(0.55, 3, 0.55), Vector3.new(s*1.05, -1.8, 0), sk) -- forearm
+        -- claws
+        for i = 1, 3 do
+            BP(m, Vector3.new(0.2, 1, 0.2), Vector3.new(s*0.8+(i-2)*0.25, -4.1, 0.15), sk)
+        end
+    end
+    -- Legs slightly bent
+    for _, s in ipairs({-0.6, 0.6}) do
+        BP(m, Vector3.new(0.8, 2.5, 0.8), Vector3.new(s, -2.8, 0.1), sk)
+        BP(m, Vector3.new(0.7, 2.5, 0.7), Vector3.new(s, -5.0, -0.1), sk)
+    end
+    MakeEye(m, -0.42, 4.52, -0.68, Color3.fromRGB(255, 20, 20))
+    MakeEye(m,  0.42, 4.52, -0.68, Color3.fromRGB(255, 20, 20))
+    local hum = Instance.new("Humanoid", m)
+    hum.MaxHealth = 100; hum.Health = 100; hum.WalkSpeed = 0
+    hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+    return m, root, hum
+end
+
+-- CRAWLER: Wide spider-body, 6 thick legs, 4 glowing orange eyes, mandibles
+local function BuildCrawler(pos)
+    local m = Instance.new("Model", workspace); m.Name = "Monster_Crawler"
+    local sk = Color3.fromRGB(58, 22, 8)
+    local root = MakeRoot(pos, 5, 2.5, 4)
+    root.Parent = m; m.PrimaryPart = root
+    -- Wide flat abdomen
+    BP(m, Vector3.new(5, 1.8, 4), Vector3.new(0, 0, 0), sk)
+    -- Raised head
+    BP(m, Vector3.new(2.5, 1.5, 2), Vector3.new(0, 1.5, -2.2), sk)
+    -- Mandibles
+    for _, s in ipairs({-0.7, 0.7}) do
+        BP(m, Vector3.new(0.4, 0.4, 1.4), Vector3.new(s, 1.3, -3.3), Color3.fromRGB(75, 30, 10))
+    end
+    -- 6 thick legs (3 per side)
+    for i = 1, 3 do
+        for _, s in ipairs({-1, 1}) do
+            local zo = (i - 2) * 1.3
+            BP(m, Vector3.new(0.55, 2.2, 0.55), Vector3.new(s * 3.3, -0.2, zo), sk)
+            BP(m, Vector3.new(0.45, 2, 0.45), Vector3.new(s * 4.6, -1.6, zo), sk)
+        end
+    end
+    -- 4 eyes in a row
+    for i = 1, 4 do
+        MakeEye(m, (i - 2.5) * 0.55, 1.55, -3.15, Color3.fromRGB(255, 80, 0))
+    end
+    local hum = Instance.new("Humanoid", m)
+    hum.MaxHealth = 100; hum.Health = 100; hum.WalkSpeed = 0
+    hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+    return m, root, hum
+end
+
+-- WRAITH: Floating robe, semi-transparent layers, blue glowing core, no legs
+local function BuildWraith(pos)
+    local m = Instance.new("Model", workspace); m.Name = "Monster_Wraith"
+    local rc = Color3.fromRGB(10, 10, 48)
+    local root = MakeRoot(pos, 2, 8, 2)
+    root.Parent = m; m.PrimaryPart = root
+    -- Robe (3 layers getting wider and more transparent toward bottom)
+    BP(m, Vector3.new(2.5, 4, 2.5), Vector3.new(0, 1, 0), rc, nil, 0)
+    BP(m, Vector3.new(3.5, 3.5, 3.5), Vector3.new(0, -1.5, 0), rc, nil, 0.25)
+    BP(m, Vector3.new(4.5, 2.5, 4.5), Vector3.new(0, -3.5, 0), rc, nil, 0.55)
+    -- Hood
+    BP(m, Vector3.new(2, 2, 2), Vector3.new(0, 3.5, 0), rc, nil, 0)
+    -- Dark face void
+    BP(m, Vector3.new(1.2, 1, 0.5), Vector3.new(0, 3.5, -0.9), Color3.fromRGB(0, 0, 0))
+    -- Glowing neon core visible through robe
+    BP(m, Vector3.new(0.8, 3.5, 0.8), Vector3.new(0, 0.5, 0), Color3.fromRGB(20, 20, 140), Enum.Material.Neon, 0.3)
+    -- Wispy arms (semi-transparent)
+    for _, s in ipairs({-1, 1}) do
+        BP(m, Vector3.new(0.5, 3.5, 0.5), Vector3.new(s * 1.8, 1.2, 0), rc, nil, 0.15)
+        BP(m, Vector3.new(0.35, 2, 0.35), Vector3.new(s * 2.5, -0.2, 0), rc, nil, 0.35)
+    end
+    MakeEye(m, -0.3, 3.52, -1.0, Color3.fromRGB(80, 80, 255))
+    MakeEye(m,  0.3, 3.52, -1.0, Color3.fromRGB(80, 80, 255))
+    local hum = Instance.new("Humanoid", m)
+    hum.MaxHealth = 100; hum.Health = 100; hum.WalkSpeed = 0
+    hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+    return m, root, hum
+end
+
+-- BRUTE: Massive hunched tank, enormous arms, tiny head, back spine ridge
+local function BuildBrute(pos)
+    local m = Instance.new("Model", workspace); m.Name = "Monster_Brute"
+    local sk = Color3.fromRGB(65, 30, 10)
+    local dk = Color3.fromRGB(50, 20, 6)
+    local root = MakeRoot(pos, 6, 7, 4.5)
+    root.Parent = m; m.PrimaryPart = root
+    -- Huge barrel chest
+    BP(m, Vector3.new(6, 4.5, 4.5), Vector3.new(0, 0.8, 0), sk)
+    -- Hunched spine ridge
+    BP(m, Vector3.new(1.5, 3.5, 4), Vector3.new(0, 2.5, 1.2), dk)
+    -- Tiny squashed head
+    BP(m, Vector3.new(2, 1.2, 1.8), Vector3.new(0, 3.5, -0.6), sk)
+    -- Underbite jaw
+    BP(m, Vector3.new(1.8, 0.6, 1.5), Vector3.new(0, 2.8, -0.8), dk)
+    -- HUGE arms
+    for _, s in ipairs({-1, 1}) do
+        BP(m, Vector3.new(2, 2, 2), Vector3.new(s * 4.2, 2.2, 0), sk)       -- shoulder
+        BP(m, Vector3.new(1.8, 4, 1.8), Vector3.new(s * 4.3, 0, 0), sk)      -- upper arm
+        BP(m, Vector3.new(2.2, 2.2, 2.2), Vector3.new(s * 4.2, -2.8, 0.5), dk) -- fist
+    end
+    -- Short thick legs
+    for _, s in ipairs({-1.8, 1.8}) do
+        BP(m, Vector3.new(2, 3.2, 2), Vector3.new(s, -3.5, 0), sk)
+        BP(m, Vector3.new(2.2, 1, 3), Vector3.new(s, -5.3, 0.5), dk)
+    end
+    MakeEye(m, -0.6, 3.55, -1.0, Color3.fromRGB(220, 50, 0))
+    MakeEye(m,  0.6, 3.55, -1.0, Color3.fromRGB(220, 50, 0))
+    local hum = Instance.new("Humanoid", m)
+    hum.MaxHealth = 100; hum.Health = 100; hum.WalkSpeed = 0
+    hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+    return m, root, hum
+end
+
+-- PHANTOM: Full skeleton — visible ribcage, bone arms with fingers, skull
+local function BuildPhantom(pos)
+    local m = Instance.new("Model", workspace); m.Name = "Monster_Phantom"
+    local bn = Color3.fromRGB(205, 198, 175)
+    local root = MakeRoot(pos, 1.5, 7, 1.5)
+    root.Parent = m; m.PrimaryPart = root
+    -- Spine column
+    BP(m, Vector3.new(0.55, 5, 0.55), Vector3.new(0, 0, 0), bn)
+    -- Ribcage (5 pairs of ribs)
+    for i = 1, 5 do
+        local ry = 1.8 - (i * 0.58)
+        for _, s in ipairs({-1, 1}) do
+            BP(m, Vector3.new(1.5, 0.3, 0.3), Vector3.new(s * 0.75, ry, 0), bn)
+            BP(m, Vector3.new(0.3, 0.3, 0.7), Vector3.new(s * 1.5, ry - 0.1, 0.25), bn)
+        end
+    end
+    -- Skull
+    BP(m, Vector3.new(1.2, 1.4, 1.1), Vector3.new(0, 3.3, 0), bn)
+    -- Jaw (open, tilted)
+    BP(m, Vector3.new(1, 0.45, 0.8), Vector3.new(0, 2.6, 0.2), bn)
+    -- Bone arms + 4 fingers each
+    for _, s in ipairs({-1, 1}) do
+        BP(m, Vector3.new(0.35, 2.2, 0.35), Vector3.new(s * 0.9, 1.2, 0), bn)   -- humerus
+        BP(m, Vector3.new(0.28, 2, 0.28), Vector3.new(s * 0.95, -0.8, 0), bn)    -- radius
+        for fi = 1, 4 do
+            BP(m, Vector3.new(0.18, 1.1, 0.18), Vector3.new(s * 0.7 + (fi-2.5)*0.2, -2.5, -0.2), bn)
+        end
+    end
+    -- Leg bones
+    for _, s in ipairs({-0.4, 0.4}) do
+        BP(m, Vector3.new(0.38, 2.4, 0.38), Vector3.new(s, -2.8, 0), bn)  -- femur
+        BP(m, Vector3.new(0.3, 2.2, 0.3), Vector3.new(s, -5.1, 0.1), bn)  -- tibia
+    end
+    MakeEye(m, -0.28, 3.35, -0.58, Color3.fromRGB(0, 255, 55))
+    MakeEye(m,  0.28, 3.35, -0.58, Color3.fromRGB(0, 255, 55))
+    local hum = Instance.new("Humanoid", m)
+    hum.MaxHealth = 100; hum.Health = 100; hum.WalkSpeed = 0
+    hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+    return m, root, hum
+end
+
+-- ════════════════════════════════════════════════
+-- MONSTER DEFINITIONS
+-- ════════════════════════════════════════════════
+-- MONSTER DEFINITIONS
+-- Player default WalkSpeed = 16
+-- One monster (Phantom) is faster at 17
+-- Others are all a bit slower: 10–14
+-- ════════════════════════════════════════════════
+local MDEFS = {
+    -- name,       buildFn,      speed,  floorOff
+    {"Monster_Stalker",  BuildStalker, 4,   3.0},
+    {"Monster_Crawler",  BuildCrawler, 5,   1.0},
+    {"Monster_Wraith",   BuildWraith,  3,   3.5},
+    {"Monster_Brute",    BuildBrute,   2.5, 2.75},
+    {"Monster_Phantom",  BuildPhantom, 7,   2.75},  -- fastest
 }
 
-local lampLights = {} -- track for flickering
-
-local function buildGround()
-	makePart(World, "Ground",
-		Vector3.new(TOWN_RADIUS*2+80, 5, TOWN_RADIUS*2+80),
-		CFrame.new(0, BASE_Y - 2.5, 0),
-		C.concrete, Enum.Material.Concrete)
-end
-
-local function buildRoads()
-	local ry = BASE_Y + 0.15
-	-- Main cross
-	makePart(World,"RoadNS", Vector3.new(16,0.3,TOWN_RADIUS*2), CFrame.new(0,ry,0), C.road, Enum.Material.SmoothPlastic)
-	makePart(World,"RoadEW", Vector3.new(TOWN_RADIUS*2,0.3,16), CFrame.new(0,ry,0), C.road, Enum.Material.SmoothPlastic)
-	-- Side streets
-	for _, x in ipairs({-65, 65, -130, 130}) do
-		makePart(World,"SideRoadV", Vector3.new(9,0.3,TOWN_RADIUS*2), CFrame.new(x,ry,0), C.road, Enum.Material.SmoothPlastic)
-	end
-	for _, z in ipairs({-65, 65, -130, 130}) do
-		makePart(World,"SideRoadH", Vector3.new(TOWN_RADIUS*2,0.3,9), CFrame.new(0,ry,z), C.road, Enum.Material.SmoothPlastic)
-	end
-end
-
-local function buildBuilding(cx, cz, w, d, h, col)
-	local wallMat = Enum.Material.Brick
-	local bY = BASE_Y + h/2
-	-- Four walls
-	makePart(World,"Wall",Vector3.new(w,h,2), CFrame.new(cx,bY,cz-d/2), col, wallMat)
-	makePart(World,"Wall",Vector3.new(w,h,2), CFrame.new(cx,bY,cz+d/2), col, wallMat)
-	makePart(World,"Wall",Vector3.new(2,h,d), CFrame.new(cx-w/2,bY,cz), col, wallMat)
-	makePart(World,"Wall",Vector3.new(2,h,d), CFrame.new(cx+w/2,bY,cz), col, wallMat)
-	-- Floor
-	makePart(World,"Floor",Vector3.new(w-2,0.5,d-2), CFrame.new(cx,BASE_Y+0.25,cz), C.darkgrey, Enum.Material.SmoothPlastic)
-
-	-- Roof (intact or collapsed)
-	if math.random() > 0.45 then
-		makePart(World,"Roof",Vector3.new(w+2,1.2,d+2), CFrame.new(cx,BASE_Y+h+0.6,cz), C.darkgrey, Enum.Material.SmoothPlastic)
-	else
-		for _ = 1, math.random(2,5) do
-			local pw, pd = rnd(3,w*0.55), rnd(3,d*0.55)
-			local tilt = CFrame.Angles(rnd(-0.5,0.5), rnd(0,2), rnd(-0.5,0.5))
-			makePart(World,"RoofChunk", Vector3.new(pw,0.7,pd),
-				CFrame.new(cx+rnd(-w*.3,w*.3), BASE_Y+h-rnd(0,h*.4), cz+rnd(-d*.3,d*.3))*tilt,
-				C.darkgrey, Enum.Material.SmoothPlastic)
-		end
-	end
-
-	-- Windows (dark glass panes)
-	local sides = {
-		{Vector3.new(3,2.5,0.25), CFrame.new(cx+rnd(-w*.3,w*.3), BASE_Y+rnd(2.5,h-2), cz-d/2-0.15)},
-		{Vector3.new(3,2.5,0.25), CFrame.new(cx+rnd(-w*.3,w*.3), BASE_Y+rnd(2.5,h-2), cz+d/2+0.15)},
-		{Vector3.new(0.25,2.5,3), CFrame.new(cx-w/2-0.15, BASE_Y+rnd(2.5,h-2), cz+rnd(-d*.3,d*.3))},
-		{Vector3.new(0.25,2.5,3), CFrame.new(cx+w/2+0.15, BASE_Y+rnd(2.5,h-2), cz+rnd(-d*.3,d*.3))},
-	}
-	for _, s in ipairs(sides) do
-		if math.random() > 0.35 then
-			local win = makePart(World,"Window", s[1], s[2], C.glass, Enum.Material.Glass, 0.55)
-			win.CanCollide = false
-		end
-	end
-
-	-- Base rubble
-	for _ = 1, math.random(3,7) do
-		local rs = rnd(0.4,2.2)
-		local tilt = CFrame.Angles(rnd(0,math.pi), rnd(0,math.pi), rnd(0,math.pi))
-		makePart(World,"Rubble", Vector3.new(rs,rs,rs),
-			CFrame.new(cx+rnd(-w*.6,w*.6), BASE_Y+rs/2, cz+rnd(-d*.6,d*.6))*tilt,
-			col, Enum.Material.Brick)
-	end
-end
-
-local function buildProps()
-	-- Abandoned cars
-	for _ = 1, 22 do
-		local x,z = rnd(-TOWN_RADIUS,TOWN_RADIUS), rnd(-TOWN_RADIUS,TOWN_RADIUS)
-		local len = rnd(7,10)
-		local carCol = Color3.fromRGB(math.random(25,90),math.random(25,90),math.random(25,90))
-		local yaw = CFrame.Angles(0, rnd(0,math.pi*2), 0)
-		makePart(World,"Car", Vector3.new(4.5,3,len),  CFrame.new(x,BASE_Y+1.5,z)*yaw, carCol, Enum.Material.Metal)
-		makePart(World,"CarTop",Vector3.new(4,1.5,len*.6),CFrame.new(x,BASE_Y+3.75,z)*yaw, carCol, Enum.Material.Metal)
-	end
-
-	-- Lamp posts (with working dim lights that flicker)
-	for _ = 1, 22 do
-		local x,z = rnd(-TOWN_RADIUS*.85,TOWN_RADIUS*.85), rnd(-TOWN_RADIUS*.85,TOWN_RADIUS*.85)
-		local lean = CFrame.Angles(rnd(-0.25,0.25), 0, rnd(-0.25,0.25))
-		local post = makePart(World,"LampPost", Vector3.new(0.5,13,0.5),
-			CFrame.new(x,BASE_Y+6.5,z)*lean, C.metal, Enum.Material.Metal)
-		-- Only ~60% of lamps still have a working bulb
-		if math.random() > 0.4 then
-			local light = Instance.new("PointLight", post)
-			light.Range      = 18
-			light.Brightness = rnd(0.3, 0.9)
-			light.Color      = Color3.fromRGB(195, 155, 75)
-			light.Enabled    = true
-			table.insert(lampLights, light)
-		end
-	end
-
-	-- Debris piles
-	for _ = 1, 55 do
-		local x,z = rnd(-TOWN_RADIUS,TOWN_RADIUS), rnd(-TOWN_RADIUS,TOWN_RADIUS)
-		local h = rnd(0.3,2)
-		local cols = {C.brick, C.grey, C.darkgrey, C.concrete}
-		local tilt = CFrame.Angles(rnd(0,0.4), rnd(0,math.pi), rnd(0,0.4))
-		makePart(World,"Debris", Vector3.new(rnd(1,4),h,rnd(1,4)),
-			CFrame.new(x,BASE_Y+h/2,z)*tilt, cols[math.random(#cols)], Enum.Material.Brick)
-	end
-
-	-- Perimeter walls
-	local fH = 14
-	local walls = {
-		{Vector3.new(TOWN_RADIUS*2+10,fH,3), Vector3.new(0,BASE_Y+fH/2,-TOWN_RADIUS)},
-		{Vector3.new(TOWN_RADIUS*2+10,fH,3), Vector3.new(0,BASE_Y+fH/2, TOWN_RADIUS)},
-		{Vector3.new(3,fH,TOWN_RADIUS*2+10), Vector3.new(-TOWN_RADIUS,BASE_Y+fH/2,0)},
-		{Vector3.new(3,fH,TOWN_RADIUS*2+10), Vector3.new( TOWN_RADIUS,BASE_Y+fH/2,0)},
-	}
-	for _, w in ipairs(walls) do
-		makePart(World,"Perimeter", w[1], CFrame.new(w[2]), C.darkgrey, Enum.Material.Concrete)
-	end
-end
-
-local function buildTown()
-	buildGround()
-	buildRoads()
-	buildProps()
-
-	local positions = {
-		{-38,-38},{38,-38},{-38,38},{38,38},
-		{-105,-38},{105,-38},{-105,38},{105,38},
-		{-38,-105},{38,-105},{-38,105},{38,105},
-		{-105,-105},{105,-105},{-105,105},{105,105},
-		{0,-138},{0,138},{-138,0},{138,0},
-		{-155,-58},{155,58},{58,-155},{-58,155},
-		{-80,-80},{80,-80},{-80,80},{80,80},
-	}
-	local bCols = {C.brick, C.grey, C.darkgrey, C.rust, C.concrete}
-	for _, p in ipairs(positions) do
-		buildBuilding(p[1], p[2], rnd(12,26), rnd(12,26), rnd(9,32), bCols[math.random(#bCols)])
-	end
-end
-
--- ═══════════════════════════════════════════════════════
--- LOBBY
--- ═══════════════════════════════════════════════════════
-local function buildLobby()
-	-- Platform
-	makePart(World,"LobbyFloor", Vector3.new(60,3,60),
-		CFrame.new(LOBBY_POS.X, BASE_Y-1.5, LOBBY_POS.Z),
-		Color3.fromRGB(30,30,35), Enum.Material.SmoothPlastic)
-
-	-- Decorative sign post
-	makePart(World,"SignPost", Vector3.new(1,8,1),
-		CFrame.new(LOBBY_POS.X, BASE_Y+4, LOBBY_POS.Z-20),
-		C.metal, Enum.Material.Metal)
-
-	-- Spooky red entrance lights
-	local entLight = Instance.new("Part", World)
-	entLight.Name = "EntranceLight"
-	entLight.Size = Vector3.new(1,1,1)
-	entLight.Transparency = 1
-	entLight.Anchored = true
-	entLight.CanCollide = false
-	entLight.CFrame = CFrame.new(LOBBY_POS.X, BASE_Y+5, LOBBY_POS.Z)
-	local pl = Instance.new("PointLight", entLight)
-	pl.Range = 40
-	pl.Brightness = 1.5
-	pl.Color = Color3.fromRGB(180, 40, 40)
-end
-
--- ═══════════════════════════════════════════════════════
--- TOOLS  (all light/activation logic fixed for local)
--- ═══════════════════════════════════════════════════════
-local toolStates = {
-	flashlightOn = false,
-	lanternOn    = false,
-	radioOn      = false,
+local MSPAWNS = {
+    Vector3.new(-120, BY+4, -120),  -- Stalker
+    Vector3.new( 120, BY+4, -120),  -- Crawler
+    Vector3.new(-120, BY+4,  120),  -- Wraith
+    Vector3.new( 120, BY+4,  120),  -- Brute
+    Vector3.new(   0, BY+4, -165),  -- Phantom: far opposite end from player entrance
 }
 
-local activeLights = {} -- store light instances for mobile buttons to toggle
-
-local function createFlashlight()
-	local tool = Instance.new("Tool")
-	tool.Name           = "Flashlight"
-	tool.RequiresHandle = true
-	tool.ToolTip        = "Click/Tap to toggle beam"
-
-	local handle = Instance.new("Part", tool)
-	handle.Name     = "Handle"
-	handle.Size     = Vector3.new(0.4, 0.4, 1.6)
-	handle.Color    = Color3.fromRGB(25, 25, 25)
-	handle.Material = Enum.Material.Metal
-
-	-- SpotLight facing forward out of the torch
-	local spot = Instance.new("SpotLight", handle)
-	spot.Name       = "Beam"
-	spot.Face       = Enum.NormalId.Front
-	spot.Angle      = 35
-	spot.Range      = 65
-	spot.Brightness = 5
-	spot.Color      = Color3.fromRGB(235, 235, 210)
-	spot.Enabled    = false
-
-	-- Small point light for visible glow around hand
-	local glow = Instance.new("PointLight", handle)
-	glow.Name       = "Glow"
-	glow.Range      = 8
-	glow.Brightness = 1.5
-	glow.Color      = Color3.fromRGB(235, 235, 210)
-	glow.Enabled    = false
-
-	local click = Instance.new("Sound", handle)
-	click.SoundId = "rbxassetid://131961136"
-	click.Volume  = 0.5
-
-	activeLights["flashlight"] = {spot, glow}
-
-	local function toggle()
-		toolStates.flashlightOn = not toolStates.flashlightOn
-		spot.Enabled  = toolStates.flashlightOn
-		glow.Enabled  = toolStates.flashlightOn
-		click:Play()
-	end
-
-	tool.Activated:Connect(toggle)
-	-- Also expose for mobile button
-	tool:SetAttribute("ToggleFn", "flashlight")
-	return tool, toggle
+-- ════════════════════════════════════════════════
+-- JUMPSCARE
+-- ════════════════════════════════════════════════
+local JsCooldown = false
+local function Jumpscare(mname)
+    if JsCooldown then return end
+    JsCooldown = true
+    if PGui:FindFirstChild("_JS") then PGui:FindFirstChild("_JS"):Destroy() end
+    local sg = Instance.new("ScreenGui",PGui); sg.Name="_JS"
+    sg.IgnoreGuiInset=true; sg.ResetOnSpawn=false; sg.ZIndexBehavior=Enum.ZIndexBehavior.Sibling
+    local f = Instance.new("Frame",sg)
+    f.Size=UDim2.new(1,0,1,0); f.BackgroundColor3=Color3.fromRGB(220,0,0)
+    f.BorderSizePixel=0; f.ZIndex=50
+    local face = Instance.new("TextLabel",f)
+    face.Size=UDim2.new(.9,0,.65,0); face.Position=UDim2.new(.05,0,.08,0)
+    face.BackgroundTransparency=1; face.TextScaled=true; face.ZIndex=51
+    face.Font=Enum.Font.GothamBold; face.TextColor3=Color3.new(0,0,0)
+    face.Text="ʘ‿ʘ"
+    local lbl = Instance.new("TextLabel",f)
+    lbl.Size=UDim2.new(.8,0,.12,0); lbl.Position=UDim2.new(.1,0,.76,0)
+    lbl.BackgroundTransparency=1; lbl.TextScaled=true; lbl.ZIndex=51
+    lbl.Font=Enum.Font.GothamBold; lbl.TextColor3=Color3.new(0,0,0)
+    lbl.Text=mname:gsub("Monster_",""):upper().." GOT YOU"
+    local snd=Instance.new("Sound",sg); snd.SoundId="rbxassetid://2101137"; snd.Volume=1; snd:Play()
+    -- Shake camera
+    local st=0
+    local sc=RunService.RenderStepped:Connect(function(dt)
+        st=st+dt; if st>.65 then return end
+        local i=(1-st/.65)*.9
+        Cam.CFrame=Cam.CFrame*CFrame.new(rnd(-i,i),rnd(-i,i),0)*CFrame.Angles(rnd(-.05,.05)*i,rnd(-.05,.05)*i,0)
+    end)
+    task.delay(.65,function() sc:Disconnect() end)
+    task.delay(.35,function()
+        TweenService:Create(f,TweenInfo.new(.3),{BackgroundTransparency=1}):Play()
+        TweenService:Create(face,TweenInfo.new(.3),{TextTransparency=1}):Play()
+        TweenService:Create(lbl,TweenInfo.new(.3),{TextTransparency=1}):Play()
+    end)
+    task.delay(.8,function() sg:Destroy(); task.wait(1.5); JsCooldown=false end)
 end
 
-local function createLantern()
-	local tool = Instance.new("Tool")
-	tool.Name           = "Lantern"
-	tool.RequiresHandle = true
-	tool.ToolTip        = "Click/Tap to toggle lantern"
-
-	local handle = Instance.new("Part", tool)
-	handle.Name     = "Handle"
-	handle.Size     = Vector3.new(0.7, 1.1, 0.7)
-	handle.Color    = Color3.fromRGB(175, 135, 50)
-	handle.Material = Enum.Material.Metal
-
-	-- Neon glow mesh for visual
-	local glow = Instance.new("PointLight", handle)
-	glow.Name       = "LanternGlow"
-	glow.Range      = 32
-	glow.Brightness = 3
-	glow.Color      = Color3.fromRGB(255, 175, 70)
-	glow.Enabled    = false
-
-	local flicker = Instance.new("Sound", handle)
-	flicker.SoundId = "rbxassetid://2865227271"
-	flicker.Volume  = 0.25
-	flicker.Looped  = true
-
-	activeLights["lantern"] = {glow}
-
-	local function toggle()
-		toolStates.lanternOn = not toolStates.lanternOn
-		glow.Enabled = toolStates.lanternOn
-		if toolStates.lanternOn then flicker:Play() else flicker:Stop() end
-	end
-
-	-- Stop sound when tool is put away, restore if it was on when re-equipped
-	tool.Unequipped:Connect(function()
-		flicker:Stop()
-		glow.Enabled = false
-	end)
-	tool.Equipped:Connect(function()
-		if toolStates.lanternOn then
-			flicker:Play()
-			glow.Enabled = true
-		end
-	end)
-
-	tool.Activated:Connect(toggle)
-	return tool, toggle
+-- ════════════════════════════════════════════════
+-- MONSTER AI
+-- ════════════════════════════════════════════════
+local function GetPPos()
+    local c=LP.Character
+    local h=c and c:FindFirstChild("HumanoidRootPart")
+    return h and h.Position
 end
 
-local function createRadio()
-	local tool = Instance.new("Tool")
-	tool.Name           = "Broken Radio"
-	tool.RequiresHandle = true
-	tool.ToolTip        = "WARNING: Attracts monsters!"
+local function RunAI(md)
+    local model,root,hum = md.model,md.root,md.hum
+    local speed,fy = md.speed, BY+md.floorOff
+    local roamPos  = root.CFrame.Position
+    local roamT    = 0
+    local atkCd    = false
 
-	local handle = Instance.new("Part", tool)
-	handle.Name     = "Handle"
-	handle.Size     = Vector3.new(0.9, 0.55, 1.3)
-	handle.Color    = Color3.fromRGB(45, 45, 40)
-	handle.Material = Enum.Material.Plastic
+    -- Climbing: track last XZ position to detect when stuck against a wall
+    local climbY   = fy
+    local lastPosXZ = Vector2.new(root.CFrame.Position.X, root.CFrame.Position.Z)
+    local stuckFrames = 0
 
-	local static = Instance.new("Sound", handle)
-	static.SoundId = "rbxassetid://9120840971"
-	static.Volume  = 0.7
-	static.Looped  = true
-	static.RollOffMaxDistance = 200 -- monsters can hear it from far
+    while model.Parent and hum.Health > 0 do
+        RunService.Heartbeat:Wait()
+        if not root.Parent then break end
 
-	local function toggle()
-		toolStates.radioOn = not toolStates.radioOn
-		if toolStates.radioOn then static:Play() else static:Stop() end
-	end
+        local pos   = root.CFrame.Position
+        local pPos  = GetPPos()
+        local dist  = pPos and (pPos - pos).Magnitude or 9999
+        local range = TS.radioOn and 100 or 65
 
-	-- Stop static when unequipped, restore if it was on
-	tool.Unequipped:Connect(function()
-		static:Stop()
-	end)
-	tool.Equipped:Connect(function()
-		if toolStates.radioOn then static:Play() end
-	end)
+        -- ── CLIMBING ─────────────────────────────────────
+        -- Measure horizontal movement this frame
+        local curXZ   = Vector2.new(pos.X, pos.Z)
+        local hMoved  = (curXZ - lastPosXZ).Magnitude
+        lastPosXZ     = curXZ
 
-	tool.Activated:Connect(toggle)
-	return tool, toggle
+        if dist < range then
+            -- While chasing: count stuck frames (barely moved despite trying)
+            if hMoved < 0.03 then
+                stuckFrames = stuckFrames + 1
+            else
+                stuckFrames = math.max(0, stuckFrames - 1)
+            end
+
+            if stuckFrames >= 4 then
+                -- Continuously rise while stuck, up to 30 studs above floor
+                climbY = math.min(climbY + 0.4, fy + 30)
+            else
+                -- Gradually descend back to floor when moving freely
+                climbY = math.max(climbY - 0.15, fy)
+            end
+        else
+            -- Not chasing: snap back to floor
+            climbY = fy
+            stuckFrames = 0
+        end
+
+        -- ── CHASE / ROAM ─────────────────────────────────
+        if pPos and dist < range then
+            -- Chase toward player, with climbY as the vertical target
+            local dir3 = Vector3.new(pPos.X - pos.X, climbY - pos.Y, pPos.Z - pos.Z)
+            if dir3.Magnitude > 0.4 then
+                local moveDir = dir3.Unit
+                local np = pos + moveDir * speed * 0.05
+                np = Vector3.new(
+                    math.clamp(np.X, -TR+3, TR+3),
+                    np.Y,
+                    math.clamp(np.Z, -TR+3, TR+3))
+                local flatDir = Vector3.new(moveDir.X, 0, moveDir.Z)
+                if flatDir.Magnitude > 0.01 then
+                    root.CFrame = CFrame.new(np, np + flatDir)
+                else
+                    root.CFrame = CFrame.new(np)
+                end
+            end
+            -- Attack
+            if dist < 5 and not atkCd then
+                atkCd = true
+                local c  = LP.Character
+                local ph = c and c:FindFirstChildOfClass("Humanoid")
+                if ph and ph.Health > 0 then
+                    Jumpscare(md.name)
+                    task.delay(.45, function()
+                        local c2  = LP.Character
+                        local ph2 = c2 and c2:FindFirstChildOfClass("Humanoid")
+                        if ph2 and ph2.Health > 0 then ph2.Health = 0 end
+                    end)
+                end
+                task.delay(2, function() atkCd = false end)
+            end
+        else
+            -- Roam flat
+            roamT = roamT - 0.05
+            if roamT <= 0 then
+                roamT = rnd(4, 10)
+                local a = rnd(0, 6.28); local r = rnd(12, 60)
+                roamPos = Vector3.new(
+                    math.clamp(pos.X + math.cos(a)*r, -TR+5, TR-5),
+                    fy,
+                    math.clamp(pos.Z + math.sin(a)*r, -TR+5, TR-5))
+            end
+            local dir = roamPos - pos
+            if dir.Magnitude > 1 then
+                dir = Vector3.new(dir.X, 0, dir.Z).Unit
+                local np = pos + dir * (speed * 0.35) * 0.05
+                np = Vector3.new(np.X, fy, np.Z)
+                root.CFrame = CFrame.new(np, np + dir)
+            end
+        end
+
+        -- Only snap to floor if significantly below it and not mid-climb
+        local cp = root.CFrame.Position
+        if cp.Y < fy - 1 and climbY <= fy + 0.5 then
+            root.CFrame = root.CFrame - Vector3.new(0, cp.Y - fy, 0)
+        end
+    end
+
+    -- Respawn after 15s
+    task.delay(15,function()
+        if model and model.Parent then
+            local h2=model:FindFirstChild("Humanoid")
+            if h2 then
+                h2.Health=100
+                root.CFrame=CFrame.new(md.spawnPos)
+                task.spawn(RunAI,md)
+            end
+        end
+    end)
 end
 
--- Monster reference table (populated during monster spawn)
-local monsterModels = {}
-
-local function createCrowbar()
-	local tool = Instance.new("Tool")
-	tool.Name           = "Crowbar"
-	tool.RequiresHandle = true
-	tool.ToolTip        = "Swing at monsters (within 9 studs)"
-
-	local handle = Instance.new("Part", tool)
-	handle.Name     = "Handle"
-	handle.Size     = Vector3.new(0.28, 0.28, 3.6)
-	handle.Color    = Color3.fromRGB(58, 58, 62)
-	handle.Material = Enum.Material.Metal
-
-	local swing = Instance.new("Sound", handle)
-	swing.SoundId = "rbxassetid://181374970"
-	swing.Volume  = 1
-
-	local hit = Instance.new("Sound", handle)
-	hit.SoundId = "rbxassetid://180083907"
-	hit.Volume  = 0.8
-
-	-- Cooldown flag
-	local canSwing = true
-
-	local function doSwing()
-		if not canSwing then return end
-		canSwing = false
-		swing:Play()
-
-		local hrp = getHRP()
-		if hrp then
-			local myPos = hrp.Position
-			for _, mData in pairs(monsterModels) do
-				local model = mData.model
-				if model and model.Parent then
-					local mRoot = model:FindFirstChild("HumanoidRootPart")
-					if mRoot then
-						local dist = (mRoot.Position - myPos).Magnitude
-						if dist <= 9 then
-							local mHum = model:FindFirstChild("Humanoid")
-							if mHum and mHum.Health > 0 then
-								mHum.Health = mHum.Health - 35
-								hit:Play()
-								-- Knock the monster back slightly
-								local pushDir = (mRoot.Position - myPos).Unit
-								mRoot.CFrame = mRoot.CFrame + pushDir * 4
-							end
-						end
-					end
-				end
-			end
-		end
-
-		task.delay(0.8, function() canSwing = true end)
-	end
-
-	tool.Activated:Connect(doSwing)
-	return tool, doSwing
+local function SpawnMonsters()
+    for i,def in ipairs(MDEFS) do
+        local sp=MSPAWNS[i]
+        local fn=def[2]
+        local model,root,hum=fn(sp)
+        local md={name=def[1],model=model,root=root,hum=hum,speed=def[3],floorOff=def[4],spawnPos=sp}
+        table.insert(MonsterList,md)
+        task.spawn(RunAI,md)
+        -- Proximity growl
+        task.spawn(function()
+            while model and model.Parent do
+                task.wait(math.random(7,16))
+                local pp=GetPPos()
+                if pp and root.Parent and (root.Position-pp).Magnitude<85 then
+                    local s=Instance.new("Sound",root)
+                    s.SoundId="rbxassetid://2865227271"; s.Volume=.5
+                    s.Looped=false; s.RollOffMaxDistance=75; s:Play()
+                    Debris:AddItem(s,4)
+                end
+            end
+        end)
+    end
 end
 
--- Store toggle functions for mobile buttons
-local toolToggles = {}
+-- ════════════════════════════════════════════════
+-- GUI
+-- ════════════════════════════════════════════════
+local SG = Instance.new("ScreenGui",PGui)
+SG.Name="_TownGui"; SG.ResetOnSpawn=false
+SG.IgnoreGuiInset=true; SG.ZIndexBehavior=Enum.ZIndexBehavior.Sibling
 
-local function giveTools()
-	local backpack = LP:WaitForChild("Backpack")
-	-- Remove duplicates from previous runs
-	for _, v in pairs(backpack:GetChildren()) do
-		if v:IsA("Tool") then v:Destroy() end
-	end
-	local char = getChar()
-	if char then
-		for _, v in pairs(char:GetChildren()) do
-			if v:IsA("Tool") then v:Destroy() end
-		end
-	end
+-- Play Screen
+local PS = Instance.new("Frame",SG)
+PS.Name="PS"; PS.Size=UDim2.new(1,0,1,0)
+PS.BackgroundColor3=Color3.fromRGB(0,0,0); PS.BorderSizePixel=0; PS.ZIndex=10
 
-	local fl, flToggle = createFlashlight()
-	local ln, lnToggle = createLantern()
-	local rd, rdToggle = createRadio()
-	local cb, cbToggle = createCrowbar()
+local tit=Instance.new("TextLabel",PS)
+tit.Size=UDim2.new(.7,0,.13,0); tit.Position=UDim2.new(.15,0,.2,0)
+tit.BackgroundTransparency=1; tit.Text="ABANDONED"
+tit.TextColor3=Color3.fromRGB(200,30,30); tit.Font=Enum.Font.GothamBold
+tit.TextScaled=true; tit.ZIndex=11
 
-	fl.Parent = backpack
-	ln.Parent = backpack
-	rd.Parent = backpack
-	cb.Parent = backpack
+local sub=Instance.new("TextLabel",PS)
+sub.Size=UDim2.new(.6,0,.06,0); sub.Position=UDim2.new(.2,0,.35,0)
+sub.BackgroundTransparency=1; sub.Text="They are already out there."
+sub.TextColor3=Color3.fromRGB(140,140,150); sub.Font=Enum.Font.Gotham
+sub.TextScaled=true; sub.ZIndex=11
 
-	toolToggles = {
-		{name="🔦 Light",   fn=flToggle, color=Color3.fromRGB(60,60,30)},
-		{name="🕯 Lantern", fn=lnToggle, color=Color3.fromRGB(80,55,10)},
-		{name="📻 Radio",   fn=rdToggle, color=Color3.fromRGB(40,20,20)},
-		{name="🔧 Swing",   fn=cbToggle, color=Color3.fromRGB(30,40,55)},
-	}
+local tips={"Flashlight & Lantern illuminate the dark.","Radio attracts them.","Crowbar hits within 9 studs.","One of them is faster than you."}
+local tipL=Instance.new("TextLabel",PS)
+tipL.Size=UDim2.new(.7,0,.05,0); tipL.Position=UDim2.new(.15,0,.44,0)
+tipL.BackgroundTransparency=1; tipL.Text=">> "..tips[math.random(#tips)]
+tipL.TextColor3=Color3.fromRGB(95,95,105); tipL.Font=Enum.Font.Gotham
+tipL.TextScaled=true; tipL.ZIndex=11
+
+local PBtn=Instance.new("TextButton",PS)
+PBtn.Size=UDim2.new(.38,0,.1,0); PBtn.Position=UDim2.new(.31,0,.57,0)
+PBtn.BackgroundColor3=Color3.fromRGB(170,25,25); PBtn.BorderSizePixel=0
+PBtn.Text="> ENTER TOWN"; PBtn.TextColor3=Color3.new(1,1,1)
+PBtn.Font=Enum.Font.GothamBold; PBtn.TextScaled=true; PBtn.ZIndex=12
+Instance.new("UICorner",PBtn).CornerRadius=UDim.new(0,8)
+
+-- Pulse the button
+task.spawn(function()
+    while PS.Visible do
+        TweenService:Create(PBtn,TweenInfo.new(.8,Enum.EasingStyle.Sine),{BackgroundColor3=Color3.fromRGB(215,45,45)}):Play()
+        task.wait(.8)
+        TweenService:Create(PBtn,TweenInfo.new(.8,Enum.EasingStyle.Sine),{BackgroundColor3=Color3.fromRGB(130,15,15)}):Play()
+        task.wait(.8)
+    end
+end)
+
+-- HUD
+local HUD=Instance.new("Frame",SG)
+HUD.Name="HUD"; HUD.Size=UDim2.new(1,0,1,0)
+HUD.BackgroundTransparency=1; HUD.Visible=false
+
+local DangerF=Instance.new("Frame",HUD)
+DangerF.Size=UDim2.new(1,0,1,0)
+DangerF.BackgroundColor3=Color3.fromRGB(180,0,0)
+DangerF.BackgroundTransparency=1; DangerF.BorderSizePixel=0; DangerF.ZIndex=5
+
+local SBar=Instance.new("Frame",HUD)
+SBar.Size=UDim2.new(1,0,0,34); SBar.BackgroundColor3=Color3.new(0,0,0)
+SBar.BackgroundTransparency=.5; SBar.BorderSizePixel=0
+local SLbl=Instance.new("TextLabel",SBar)
+SLbl.Size=UDim2.new(1,0,1,0); SLbl.BackgroundTransparency=1
+SLbl.Text="ABANDONED TOWN  |  Stay quiet. Stay alive."
+SLbl.TextColor3=Color3.fromRGB(190,50,50); SLbl.Font=Enum.Font.GothamBold; SLbl.TextSize=15
+
+-- Mobile buttons panel
+local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+local MobPanel=Instance.new("Frame",HUD)
+MobPanel.Size=UDim2.new(0,240,0,130)
+MobPanel.Position=UDim2.new(1,-250,1,-140)
+MobPanel.BackgroundTransparency=1; MobPanel.Visible=isMobile
+
+local function BuildMobBtns()
+    for _,c in pairs(MobPanel:GetChildren()) do c:Destroy() end
+    for i,td in ipairs(ToolFns) do
+        local b=Instance.new("TextButton",MobPanel)
+        b.Size=UDim2.new(0,108,0,55)
+        b.Position=UDim2.new(0,((i-1)%2)*118,0,math.floor((i-1)/2)*60)
+        b.BackgroundColor3=td.c; b.BackgroundTransparency=.2
+        b.Text=td.n; b.TextColor3=Color3.new(1,1,1)
+        b.Font=Enum.Font.GothamBold; b.TextSize=14; b.BorderSizePixel=0
+        Instance.new("UICorner",b).CornerRadius=UDim.new(0,6)
+        b.MouseButton1Click:Connect(function()
+            td.fn()
+            TweenService:Create(b,TweenInfo.new(.08),{BackgroundColor3=Color3.fromRGB(255,255,80)}):Play()
+            task.delay(.15,function() TweenService:Create(b,TweenInfo.new(.2),{BackgroundColor3=td.c}):Play() end)
+        end)
+    end
 end
 
--- ═══════════════════════════════════════════════════════
--- MOBILE UI + PLAY BUTTON
--- ═══════════════════════════════════════════════════════
+-- Lobby cinematic camera
+local function LobbyCam()
+    Cam.CameraType=Enum.CameraType.Scriptable
+    local t=0
+    local conn
+    conn=RunService.RenderStepped:Connect(function(dt)
+        if not PS.Visible then conn:Disconnect(); Cam.CameraType=Enum.CameraType.Custom; return end
+        t=t+dt*.1
+        Cam.CFrame=CFrame.new(
+            Vector3.new(math.cos(t)*45, BY+20, math.sin(t)*45+LOBBY.Z),
+            Vector3.new(0, BY+4, LOBBY.Z))
+    end)
+end
 
--- Clean up old GUIs
-if PGui:FindFirstChild("TownUI") then PGui:FindFirstChild("TownUI"):Destroy() end
+-- Teleport to lobby
+local function GoLobby()
+    local char=LP.Character
+    local hrp=char and char:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        task.wait(.15)
+        for _=1,6 do hrp.CFrame=CFrame.new(LOBBY.X,BY+4,LOBBY.Z); task.wait(.05) end
+    end
+end
 
-local screenGui = Instance.new("ScreenGui", PGui)
-screenGui.Name              = "TownUI"
-screenGui.ResetOnSpawn      = false
-screenGui.IgnoreGuiInset    = true
-screenGui.ZIndexBehavior    = Enum.ZIndexBehavior.Sibling
-
--- ── PLAY SCREEN ──────────────────────────────────────
-local playScreen = Instance.new("Frame", screenGui)
-playScreen.Name            = "PlayScreen"
-playScreen.Size            = UDim2.new(1,0,1,0)
-playScreen.Position        = UDim2.new(0,0,0,0)
-playScreen.BackgroundColor3 = Color3.fromRGB(0,0,0)
-playScreen.BorderSizePixel  = 0
-playScreen.ZIndex           = 10
-
--- Title
-local title = Instance.new("TextLabel", playScreen)
-title.Size              = UDim2.new(0.7,0,0.12,0)
-title.Position          = UDim2.new(0.15,0,0.22,0)
-title.BackgroundTransparency = 1
-title.Text              = "☠  ABANDONED"
-title.TextColor3        = Color3.fromRGB(210, 40, 40)
-title.Font              = Enum.Font.GothamBold
-title.TextScaled        = true
-title.ZIndex            = 11
-
-local subtitle = Instance.new("TextLabel", playScreen)
-subtitle.Size           = UDim2.new(0.6,0,0.06,0)
-subtitle.Position       = UDim2.new(0.2,0,0.35,0)
-subtitle.BackgroundTransparency = 1
-subtitle.Text           = "They are already out there."
-subtitle.TextColor3     = Color3.fromRGB(150, 150, 160)
-subtitle.Font           = Enum.Font.Gotham
-subtitle.TextScaled     = true
-subtitle.ZIndex         = 11
-
--- Tip lines
-local tips = {
-	"Flashlight & Lantern illuminate the dark.",
-	"The Broken Radio will draw them to you.",
-	"Crowbar swing range: 9 studs.",
-	"Monsters respawn. You may not.",
-}
-local tipLabel = Instance.new("TextLabel", playScreen)
-tipLabel.Size           = UDim2.new(0.7,0,0.05,0)
-tipLabel.Position       = UDim2.new(0.15,0,0.45,0)
-tipLabel.BackgroundTransparency = 1
-tipLabel.Text           = "» " .. tips[math.random(#tips)]
-tipLabel.TextColor3     = Color3.fromRGB(100, 100, 110)
-tipLabel.Font           = Enum.Font.Gotham
-tipLabel.TextScaled     = true
-tipLabel.ZIndex         = 11
+-- Show play screen
+local function ShowPlayScreen()
+    PS.BackgroundTransparency=0; PS.Visible=true; HUD.Visible=false
+    for _,c in pairs(PS:GetDescendants()) do
+        if c:IsA("GuiObject") then c.Visible=true end
+        if c:IsA("TextLabel") or c:IsA("TextButton") then c.TextTransparency=0 end
+    end
+    TS.flashOn=false; TS.lanternOn=false; TS.radioOn=false
+    LobbyCam()
+end
 
 -- PLAY button
-local playBtn = Instance.new("TextButton", playScreen)
-playBtn.Size            = UDim2.new(0.38,0,0.1,0)
-playBtn.Position        = UDim2.new(0.31,0,0.58,0)
-playBtn.BackgroundColor3 = Color3.fromRGB(180, 30, 30)
-playBtn.BorderSizePixel  = 0
-playBtn.Text            = "▶  ENTER TOWN"
-playBtn.TextColor3      = Color3.fromRGB(255,255,255)
-playBtn.Font            = Enum.Font.GothamBold
-playBtn.TextScaled      = true
-playBtn.ZIndex          = 12
-
-local btnCorner = Instance.new("UICorner", playBtn)
-btnCorner.CornerRadius  = UDim.new(0, 8)
-
--- Pulse animation on play button
-local function pulseBtn()
-	while playScreen.Visible do
-		TweenService:Create(playBtn, TweenInfo.new(0.8, Enum.EasingStyle.Sine), {
-			BackgroundColor3 = Color3.fromRGB(220, 50, 50)
-		}):Play()
-		task.wait(0.8)
-		TweenService:Create(playBtn, TweenInfo.new(0.8, Enum.EasingStyle.Sine), {
-			BackgroundColor3 = Color3.fromRGB(140, 20, 20)
-		}):Play()
-		task.wait(0.8)
-	end
-end
-task.spawn(pulseBtn)
-
--- ── GAME HUD ─────────────────────────────────────────
-local hud = Instance.new("Frame", screenGui)
-hud.Name               = "HUD"
-hud.Size               = UDim2.new(1,0,1,0)
-hud.BackgroundTransparency = 1
-hud.Visible            = false
-
--- Mobile tool buttons (bottom right)
-local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
-
-local mobilePanel = Instance.new("Frame", hud)
-mobilePanel.Name               = "MobilePanel"
-mobilePanel.Size               = UDim2.new(0,240,0,220)
-mobilePanel.Position           = UDim2.new(1,-250,1,-230)
-mobilePanel.BackgroundTransparency = 1
-mobilePanel.Visible            = isMobile -- show on mobile, hide on PC
-
-local mobileButtons = {} -- populated after toolToggles is set
-
--- Status bar top
-local statusBar = Instance.new("Frame", hud)
-statusBar.Name               = "StatusBar"
-statusBar.Size               = UDim2.new(1,0,0,36)
-statusBar.Position           = UDim2.new(0,0,0,0)
-statusBar.BackgroundColor3   = Color3.fromRGB(0,0,0)
-statusBar.BackgroundTransparency = 0.45
-statusBar.BorderSizePixel    = 0
-
-local statusLabel = Instance.new("TextLabel", statusBar)
-statusLabel.Size             = UDim2.new(1,0,1,0)
-statusLabel.BackgroundTransparency = 1
-statusLabel.Text             = "☠  ABANDONED TOWN  —  Stay quiet. Stay alive."
-statusLabel.TextColor3       = Color3.fromRGB(200, 60, 60)
-statusLabel.Font             = Enum.Font.GothamBold
-statusLabel.TextSize         = 16
-
--- Danger indicator (flashes red when monster is close)
-local dangerFrame = Instance.new("Frame", hud)
-dangerFrame.Name               = "Danger"
-dangerFrame.Size               = UDim2.new(1,0,1,0)
-dangerFrame.BackgroundColor3   = Color3.fromRGB(180,0,0)
-dangerFrame.BackgroundTransparency = 1
-dangerFrame.BorderSizePixel    = 0
-dangerFrame.ZIndex             = 5
-
-local function buildMobileButtons()
-	for i, tData in ipairs(toolToggles) do
-		local btn = Instance.new("TextButton", mobilePanel)
-		btn.Size             = UDim2.new(0,108,0,48)
-		btn.Position         = UDim2.new(0, ((i-1)%2)*118, 0, math.floor((i-1)/2)*58)
-		btn.BackgroundColor3 = tData.color
-		btn.BackgroundTransparency = 0.25
-		btn.Text             = tData.name
-		btn.TextColor3       = Color3.fromRGB(255,255,255)
-		btn.Font             = Enum.Font.GothamBold
-		btn.TextSize         = 15
-		btn.BorderSizePixel  = 0
-		local co = Instance.new("UICorner", btn); co.CornerRadius = UDim.new(0,6)
-
-		btn.MouseButton1Click:Connect(function()
-			tData.fn()
-			-- Flash button to show state
-			local orig = tData.color
-			TweenService:Create(btn, TweenInfo.new(0.1), {BackgroundColor3=Color3.fromRGB(255,255,100)}):Play()
-			task.delay(0.12, function()
-				TweenService:Create(btn, TweenInfo.new(0.2), {BackgroundColor3=orig}):Play()
-			end)
-		end)
-		table.insert(mobileButtons, btn)
-	end
-end
-
--- ── PLAY BUTTON LOGIC ────────────────────────────────
-playBtn.MouseButton1Click:Connect(function()
-	-- Fade out play screen
-	TweenService:Create(playScreen, TweenInfo.new(0.6), {BackgroundTransparency=1}):Play()
-	for _, c in pairs(playScreen:GetDescendants()) do
-		if c:IsA("TextLabel") or c:IsA("TextButton") then
-			TweenService:Create(c, TweenInfo.new(0.5), {TextTransparency=1}):Play()
-		end
-		if c:IsA("Frame") then
-			TweenService:Create(c, TweenInfo.new(0.5), {BackgroundTransparency=1}):Play()
-		end
-	end
-	task.delay(0.6, function()
-		playScreen.Visible = false
-
-		-- Teleport character into the town entrance
-		local char = getChar()
-		local hrp  = char and char:FindFirstChild("HumanoidRootPart")
-		if hrp then
-			hrp.CFrame = CFrame.new(0, BASE_Y + 4, TOWN_RADIUS - 10)
-		end
-
-		-- Give tools now
-		giveTools()
-		buildMobileButtons()
-
-		-- Show HUD
-		hud.Visible = true
-
-		-- Camera swoop into town
-		Camera.CameraType = Enum.CameraType.Custom
-	end)
+PBtn.MouseButton1Click:Connect(function()
+    -- Fade out
+    TweenService:Create(PS,TweenInfo.new(.5),{BackgroundTransparency=1}):Play()
+    for _,c in pairs(PS:GetDescendants()) do
+        if c:IsA("TextLabel") or c:IsA("TextButton") then
+            TweenService:Create(c,TweenInfo.new(.4),{TextTransparency=1}):Play()
+        end
+    end
+    task.delay(.55,function()
+        PS.Visible=false; HUD.Visible=true
+        Cam.CameraType=Enum.CameraType.Custom
+        -- Teleport into town entrance
+        local char=LP.Character
+        local hrp=char and char:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            for _=1,6 do hrp.CFrame=CFrame.new(0,BY+4,TR-12); task.wait(.05) end
+        end
+        GiveTools(); BuildMobBtns()
+    end)
 end)
 
--- ═══════════════════════════════════════════════════════
--- MONSTER AI
--- ═══════════════════════════════════════════════════════
-local MONSTER_DEFS = {
-	{name="Monster_Stalker",  color=Color3.fromRGB(18,18,18),  speed=9,  w=1.8, h=6,   d=1.5, eyeColor=Color3.fromRGB(255,20,20)},
-	{name="Monster_Crawler",  color=Color3.fromRGB(48,18,8),   speed=13, w=3.2, h=2.2, d=2.8, eyeColor=Color3.fromRGB(255,80,0)},
-	{name="Monster_Wraith",   color=Color3.fromRGB(8,8,38),    speed=11, w=1.4, h=7,   d=1.4, eyeColor=Color3.fromRGB(80,80,255)},
-	{name="Monster_Brute",    color=Color3.fromRGB(55,28,8),   speed=7,  w=4,   h=5,   d=3,   eyeColor=Color3.fromRGB(200,50,0)},
-	{name="Monster_Phantom",  color=Color3.fromRGB(4,35,4),    speed=15, w=1,   h=5.5, d=1,   eyeColor=Color3.fromRGB(0,255,60)},
-}
-
-local SPAWN_POS = {
-	Vector3.new(-125, BASE_Y+4, -125),
-	Vector3.new( 125, BASE_Y+4, -125),
-	Vector3.new(-125, BASE_Y+4,  125),
-	Vector3.new( 125, BASE_Y+4,  125),
-	Vector3.new(   0, BASE_Y+4,  155),
-}
-
-local function buildMonster(def, spawnPos)
-	local model = Instance.new("Model", workspace)
-	model.Name  = def.name
-
-	-- Main body (HumanoidRootPart)
-	local body = Instance.new("Part", model)
-	body.Name       = "HumanoidRootPart"
-	body.Size       = Vector3.new(def.w, def.h, def.d)
-	body.Color      = def.color
-	body.Material   = Enum.Material.SmoothPlastic
-	body.CFrame     = CFrame.new(spawnPos)
-	body.Anchored   = false
-	body.CanCollide = true
-	body.CustomPhysicalProperties = PhysicalProperties.new(5, 0.3, 0, 0, 0)
-
-	-- Glowing eyes
-	for _, side in ipairs({-0.28, 0.28}) do
-		local eye = Instance.new("Part", model)
-		eye.Name        = "Eye"
-		eye.Size        = Vector3.new(0.32, 0.32, 0.18)
-		eye.Color       = def.eyeColor
-		eye.Material    = Enum.Material.Neon
-		eye.Anchored    = false
-		eye.CanCollide  = false
-
-		local wc = Instance.new("WeldConstraint", eye)
-		wc.Part0 = eye; wc.Part1 = body
-
-		eye.CFrame = body.CFrame * CFrame.new(side, def.h*0.3, -def.d/2 - 0.1)
-
-		local el = Instance.new("PointLight", eye)
-		el.Range = 7; el.Brightness = 2.5
-		el.Color = def.eyeColor
-	end
-
-	-- Humanoid
-	local hum = Instance.new("Humanoid", model)
-	hum.MaxHealth = 100
-	hum.Health    = 100
-	hum.WalkSpeed = 0
-	hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None -- hide nametag
-
-	-- Growl (plays occasionally when near player only, NOT looped)
-	local growl = Instance.new("Sound", body)
-	growl.SoundId = "rbxassetid://2865227271"
-	growl.Volume  = 0.5
-	growl.Looped  = false
-	growl.RollOffMaxDistance = 60
-	task.spawn(function()
-		while model and model.Parent do
-			task.wait(math.random(6, 14))
-			local pPos = getPlayerPos()
-			if pPos and body and body.Parent then
-				if (body.Position - pPos).Magnitude < 80 then
-					growl:Play()
-				end
-			end
-		end
-	end)
-
-	model.PrimaryPart = body
-	return model, body, hum
-end
-
-local function getPlayerPos()
-	local hrp = getHRP()
-	return hrp and hrp.Position
-end
-
-local function runMonsterAI(mData)
-	local model = mData.model
-	local def   = mData.def
-	local body  = model:FindFirstChild("HumanoidRootPart")
-	local hum   = model:FindFirstChild("Humanoid")
-	if not body or not hum then return end
-
-	local roamTarget  = body.CFrame.Position
-	local roamTimer   = 0
-	local floorY      = BASE_Y + def.h / 2
-
-	while model.Parent and hum.Health > 0 do
-		RunService.Heartbeat:Wait()
-		if not body or not body.Parent then break end
-
-		local pos     = body.CFrame.Position
-		local pPos    = getPlayerPos()
-		local pDist   = pPos and (pPos - pos).Magnitude or math.huge
-
-		-- Wider detect if radio is on
-		local detectRange = toolStates.radioOn and 180 or 110
-
-		if pPos and pDist < detectRange then
-			-- Chase
-			local flatTarget = Vector3.new(pPos.X, floorY, pPos.Z)
-			local dir = (flatTarget - pos)
-			if dir.Magnitude > 0.5 then
-				dir = dir.Unit
-				-- Speed scales up the closer the monster gets
-				local spd = def.speed * (1 + math.max(0, 1 - pDist/60) * 0.7)
-				local newPos = pos + dir * spd * 0.05
-				newPos = Vector3.new(newPos.X, floorY, newPos.Z)
-				-- Clamp inside town
-				newPos = Vector3.new(
-					math.clamp(newPos.X, -TOWN_RADIUS+3, TOWN_RADIUS-3),
-					floorY,
-					math.clamp(newPos.Z, -TOWN_RADIUS+3, TOWN_RADIUS-3)
-				)
-				body.CFrame = CFrame.new(newPos, newPos + dir)
-			end
-
-			-- Kill on touch
-			if pDist < (def.w * 0.5 + 2.5) then
-				local char = getChar()
-				local pHum = char and char:FindFirstChildOfClass("Humanoid")
-				if pHum and pHum.Health > 0 then
-					pHum.Health = 0
-				end
-			end
-		else
-			-- Roam
-			roamTimer -= 0.05
-			if roamTimer <= 0 then
-				roamTimer = rnd(4, 9)
-				local angle  = rnd(0, math.pi * 2)
-				local radius = rnd(15, 65)
-				roamTarget = Vector3.new(
-					math.clamp(pos.X + math.cos(angle)*radius, -TOWN_RADIUS+5, TOWN_RADIUS-5),
-					floorY,
-					math.clamp(pos.Z + math.sin(angle)*radius, -TOWN_RADIUS+5, TOWN_RADIUS-5)
-				)
-			end
-			local dir = roamTarget - pos
-			if dir.Magnitude > 1 then
-				dir = Vector3.new(dir.X, 0, dir.Z).Unit
-				local newPos = pos + dir * (def.speed * 0.38) * 0.05
-				newPos = Vector3.new(newPos.X, floorY, newPos.Z)
-				body.CFrame = CFrame.new(newPos, newPos + dir)
-			end
-		end
-
-		-- Hard floor clamp (no floating or sinking)
-		local cp = body.CFrame.Position
-		if math.abs(cp.Y - floorY) > 0.4 then
-			body.CFrame = CFrame.new(cp.X, floorY, cp.Z) *
-				CFrame.fromMatrix(Vector3.zero, body.CFrame.RightVector, Vector3.new(0,1,0))
-		end
-	end
-
-	-- Respawn monster after 18s
-	task.delay(18, function()
-		if model and model.Parent then
-			local h = model:FindFirstChild("Humanoid")
-			if h then
-				h.Health = h.MaxHealth
-				local b = model:FindFirstChild("HumanoidRootPart")
-				if b then
-					b.CFrame = CFrame.new(mData.spawnPos)
-				end
-				task.spawn(runMonsterAI, mData)
-			end
-		end
-	end)
-end
-
-local function spawnMonsters()
-	for i, def in ipairs(MONSTER_DEFS) do
-		local sp = SPAWN_POS[i]
-		local model, body, hum = buildMonster(def, sp)
-		local mData = {model=model, def=def, spawnPos=sp, body=body, hum=hum}
-		table.insert(monsterModels, mData)
-		task.spawn(runMonsterAI, mData)
-	end
-end
-
--- ═══════════════════════════════════════════════════════
--- DANGER PULSE (UI feedback when monster is close)
--- ═══════════════════════════════════════════════════════
-local function runDangerSystem()
-	while true do
-		RunService.Heartbeat:Wait()
-		if hud.Visible then
-			local pPos = getPlayerPos()
-			if pPos then
-				local closest = math.huge
-				for _, mData in pairs(monsterModels) do
-					local b = mData.body
-					if b and b.Parent then
-						local d = (b.Position - pPos).Magnitude
-						if d < closest then closest = d end
-					end
-				end
-				-- Danger pulse starts at 50 studs
-				local danger = math.clamp(1 - (closest - 10) / 40, 0, 1) * 0.35
-				dangerFrame.BackgroundTransparency = 1 - danger
-			end
-		end
-	end
-end
-task.spawn(runDangerSystem)
-
--- ═══════════════════════════════════════════════════════
--- LAMP FLICKER
--- ═══════════════════════════════════════════════════════
-local function runFlicker()
-	while true do
-		task.wait(rnd(0.15, 0.4))
-		for _, light in ipairs(lampLights) do
-			if math.random() > 0.88 then
-				light.Enabled = false
-				task.delay(rnd(0.04, 0.25), function()
-					light.Enabled = true
-				end)
-			end
-		end
-	end
-end
-task.spawn(runFlicker)
-
--- ═══════════════════════════════════════════════════════
--- LOBBY CAMERA SETUP (cinematic pan before PLAY)
--- ═══════════════════════════════════════════════════════
-local function lobbyCinematic()
-	Camera.CameraType = Enum.CameraType.Scriptable
-	local t = 0
-	local conn
-	conn = RunService.RenderStepped:Connect(function(dt)
-		if not playScreen.Visible then
-			conn:Disconnect()
-			Camera.CameraType = Enum.CameraType.Custom
-			return
-		end
-		t = t + dt * 0.12
-		local radius  = 45
-		local height  = BASE_Y + 22
-		local cx      = math.cos(t) * radius
-		local cz      = math.sin(t) * radius + LOBBY_POS.Z
-		Camera.CFrame = CFrame.new(Vector3.new(cx, height, cz),
-			Vector3.new(0, BASE_Y+5, LOBBY_POS.Z))
-	end)
-end
-
--- ═══════════════════════════════════════════════════════
--- PLAYER LOBBY SPAWN
--- ═══════════════════════════════════════════════════════
-local function spawnInLobby()
-	local char = getChar()
-	local hrp  = char and char:FindFirstChild("HumanoidRootPart")
-	if hrp then
-		hrp.CFrame = CFrame.new(LOBBY_POS.X, BASE_Y + 4, LOBBY_POS.Z)
-	end
-end
-
--- ═══════════════════════════════════════════════════════
--- MAIN INIT
--- ═══════════════════════════════════════════════════════
-print("[AbandonedTown v2] Building world...")
-setupAtmosphere()
-buildTown()
-buildLobby()
-spawnMonsters()
-
--- Wait for character to load then move to lobby
+-- ════════════════════════════════════════════════
+-- DANGER SYSTEM
+-- ════════════════════════════════════════════════
 task.spawn(function()
-	local char = LP.Character or LP.CharacterAdded:Wait()
-	local hrp  = char:WaitForChild("HumanoidRootPart")
-	hrp.CFrame  = CFrame.new(LOBBY_POS.X, BASE_Y + 4, LOBBY_POS.Z)
-	lobbyCinematic()
+    while true do
+        RunService.Heartbeat:Wait()
+        if HUD.Visible then
+            local pp=GetPPos()
+            if pp then
+                local closest=9999
+                for _,md in pairs(MonsterList) do
+                    if md.root and md.root.Parent then
+                        local d=(md.root.Position-pp).Magnitude
+                        if d<closest then closest=d end
+                    end
+                end
+                DangerF.BackgroundTransparency=1-math.clamp(1-(closest-8)/38,0,1)*.38
+            end
+        end
+    end
 end)
 
+-- ════════════════════════════════════════════════
+-- LAMP FLICKER
+-- ════════════════════════════════════════════════
+task.spawn(function()
+    while true do
+        task.wait(rnd(.12,.38))
+        for _,l in ipairs(LampLights) do
+            if math.random()>.87 then
+                l.Enabled=false
+                task.delay(rnd(.04,.22),function() l.Enabled=true end)
+            end
+        end
+    end
+end)
+
+-- ════════════════════════════════════════════════
+-- CHARACTER EVENTS
+-- ════════════════════════════════════════════════
+local function HookDeath(char)
+    local hum=char:WaitForChild("Humanoid")
+    hum.Died:Connect(function()
+        if HUD.Visible then Jumpscare("THE END") end
+    end)
+end
+
+-- On respawn: reset monsters, go back to lobby
 LP.CharacterAdded:Connect(function(char)
-	-- On respawn: return to lobby and reset UI
-	local hrp = char:WaitForChild("HumanoidRootPart")
-	hrp.CFrame = CFrame.new(LOBBY_POS.X, BASE_Y + 4, LOBBY_POS.Z)
-
-	-- ── Reset ALL monsters back to their original spawn positions ──
-	for _, mData in pairs(monsterModels) do
-		local body = mData.body
-		if body and body.Parent then
-			body.CFrame = CFrame.new(mData.spawnPos)
-		end
-	end
-
-	-- Show play screen again
-	playScreen.BackgroundTransparency = 0
-	playScreen.Visible = true
-	hud.Visible = false
-	for _, c in pairs(playScreen:GetDescendants()) do
-		if c:IsA("TextLabel") or c:IsA("TextButton") then
-			TweenService:Create(c, TweenInfo.new(0.4), {TextTransparency=0}):Play()
-		end
-	end
-	-- Reset toggles
-	toolStates.flashlightOn = false
-	toolStates.lanternOn    = false
-	toolStates.radioOn      = false
-	task.spawn(pulseBtn)
-	lobbyCinematic()
+    HookDeath(char)
+    -- Reset all monsters to their spawn spots
+    for _,md in pairs(MonsterList) do
+        if md.root and md.root.Parent then
+            md.root.CFrame=CFrame.new(md.spawnPos)
+        end
+    end
+    task.spawn(function()
+        task.wait(.1)
+        ShowPlayScreen()
+        GoLobby()
+    end)
 end)
 
-print("[AbandonedTown v2] Ready. 5 monsters active. Press PLAY to begin.")
+if LP.Character then HookDeath(LP.Character) end
+
+-- ════════════════════════════════════════════════
+-- INIT
+-- ════════════════════════════════════════════════
+print("[AbandonedTown v4] Loading...")
+SetAtmosphere()
+BuildTown()
+SpawnMonsters()
+ShowPlayScreen()
+task.spawn(GoLobby)
+print("[AbandonedTown v4] Done. Press ENTER TOWN to begin.")
